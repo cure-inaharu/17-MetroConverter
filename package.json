@@ -5,7 +5,7 @@
   "type": "module",
   "description": "17-MetroConverter — Tauri desktop media downloader and converter",
   "author": "PRISM POP",
-  "homepage": "https://github.com/cure-inaharu/prism-downloader",
+  "homepage": "https://github.com/cure-inaharu/17-MetroConverter",
   "scripts": {
     "dev": "vite",
     "preview": "vite preview",
