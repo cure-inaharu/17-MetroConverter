@@ -8,7 +8,7 @@ const toolsRoot = join(projectRoot, 'resources', 'bin')
 const ffmpegRelease = 'b6.1.1'
 const githubHeaders = {
   Accept: 'application/vnd.github+json',
-  'User-Agent': 'PRISM-POP-Media-Studio build'
+  'User-Agent': '17-MetroConverter build'
 }
 
 const ffmpegHashes = {
@@ -268,7 +268,7 @@ async function main() {
   await writeFile(
     join(toolsRoot, 'licenses', 'README.txt'),
     [
-      'Third-party command-line tools bundled with PRISM POP Media Studio.',
+      'Third-party command-line tools bundled with 17-MetroConverter.',
       'Each component retains its upstream license and build information in this folder.',
       'FFmpeg binary source and build details are in the matching ffmpeg-*.README file.',
       'The bundled FFmpeg / FFprobe builds are distributed under the license terms in the matching .LICENSE files.',

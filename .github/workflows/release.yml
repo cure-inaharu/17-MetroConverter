@@ -121,7 +121,7 @@ jobs:
         run: |
           mkdir -p dist-release
           VERSION="${{ steps.meta.outputs.version }}"
-          cp src-tauri/target/release/prism-downloader.exe \
+          cp src-tauri/target/release/metroconverter.exe \
             "dist-release/17-MetroConverter-${VERSION}-windows-x64.exe"
 
       - name: Stage Linux single-file AppImage

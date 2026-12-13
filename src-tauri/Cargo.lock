@@ -1964,6 +1964,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "metroconverter"
+version = "0.2.0"
+dependencies = [
+ "dirs 6.0.0",
+ "flate2",
+ "open",
+ "reqwest 0.12.28",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2524,24 +2542,6 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
-
-[[package]]
-name = "prism-downloader"
-version = "0.2.0"
-dependencies = [
- "dirs 6.0.0",
- "flate2",
- "open",
- "reqwest 0.12.28",
- "rfd",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tempfile",
- "tokio",
- "url",
-]
 
 [[package]]
 name = "proc-macro-crate"

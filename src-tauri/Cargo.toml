@@ -1,12 +1,12 @@
 [package]
-name = "prism-downloader"
+name = "metroconverter"
 version = "0.2.0"
 description = "17-MetroConverter — Tauri desktop media downloader and converter"
-authors = ["PRISM POP"]
+authors = ["cure-inaharu"]
 edition = "2021"
 
 [lib]
-name = "prism_downloader_lib"
+name = "metroconverter_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

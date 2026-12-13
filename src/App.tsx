@@ -33,7 +33,7 @@ import {
   settingsLabel
 } from './utils/format'
 
-const STORAGE_KEY = 'prism-pop-settings-v1'
+const STORAGE_KEY = 'metroconverter-settings-v1'
 
 const DEFAULT_SETTINGS: ConversionSettings = {
   mode: 'video',

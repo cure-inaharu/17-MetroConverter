@@ -41,9 +41,9 @@ impl ToolName {
 
     pub fn env_var(self) -> &'static str {
         match self {
-            ToolName::Ffmpeg => "PRISM_FFMPEG_PATH",
-            ToolName::Ffprobe => "PRISM_FFPROBE_PATH",
-            ToolName::YtDlp => "PRISM_YTDLP_PATH",
+            ToolName::Ffmpeg => "METROCONVERTER_FFMPEG_PATH",
+            ToolName::Ffprobe => "METROCONVERTER_FFPROBE_PATH",
+            ToolName::YtDlp => "METROCONVERTER_YTDLP_PATH",
         }
     }
 
@@ -395,7 +395,7 @@ pub async fn resolve_binary(
 
 pub async fn bundled_deno_path(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(configured) = env::var("PRISM_DENO_PATH") {
+    if let Ok(configured) = env::var("METROCONVERTER_DENO_PATH") {
         let trimmed = configured.trim();
         if !trimmed.is_empty() {
             candidates.push(PathBuf::from(trimmed));
