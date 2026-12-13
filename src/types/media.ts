@@ -7,7 +7,6 @@ export type AudioFormat = 'mp3' | 'm4a' | 'flac' | 'wav' | 'opus'
 export type AudioBitrate = 'source' | '320' | '256' | '192' | '128'
 export type SampleRate = 'source' | '48000' | '44100' | '32000' | '22050' | '96000'
 export type AudioChannels = 'source' | '2' | '1'
-export type PresetKey = 'balanced' | 'best' | 'small' | 'archive'
 
 export type MetadataField = 'title' | 'artist' | 'album' | 'year' | 'comment' | 'track'
 export type MetadataIncludeField = MetadataField | 'artwork'

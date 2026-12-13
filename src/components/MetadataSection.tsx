@@ -61,7 +61,12 @@ export function MetadataSection({
   return (
     <section className="box">
       <div className="box-header">
-        <h2>3. メタデータ</h2>
+        <h2 className="section-heading">
+          <span className="step-orb" aria-hidden="true">
+            3
+          </span>
+          <span>メタデータ</span>
+        </h2>
         <span className="muted-note">{headerNote}</span>
       </div>
 

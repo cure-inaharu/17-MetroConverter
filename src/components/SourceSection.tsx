@@ -1,5 +1,6 @@
 import type { MediaInfo, MediaSource } from '../types/media'
 import { humanBytes, humanDuration, streamLabel } from '../utils/format'
+import { SpeakerEmblem } from './MetroArtwork'
 
 interface SourceSectionProps {
   media: MediaInfo | null
@@ -31,7 +32,12 @@ export function SourceSection({
   return (
     <section className={draggingFile ? 'box box--dragging' : 'box'}>
       <div className="box-header">
-        <h2>1. 入力ソース / 保存先</h2>
+        <h2 className="section-heading">
+          <span className="step-orb" aria-hidden="true">
+            1
+          </span>
+          <span>入力ソース / 保存先</span>
+        </h2>
         <span className="muted-note">
           {draggingFile
             ? 'ここにドロップしてファイルを読み込みます'
@@ -42,10 +48,13 @@ export function SourceSection({
       <div className="form-row">
         <label className="form-label">ローカルファイル</label>
         <div className={draggingFile ? 'drop-zone drop-zone--active' : 'drop-zone'}>
-          <div className="drop-zone-hint">
-            {draggingFile
-              ? 'ここにドロップしてファイルを読み込みます'
-              : 'ここに動画・音声ファイルをドラッグ＆ドロップ'}
+          <div className="drop-zone-hero">
+            <SpeakerEmblem />
+            <div className="drop-zone-hint">
+              {draggingFile
+                ? 'ここにドロップしてファイルを読み込みます'
+                : 'ここに動画・音声ファイルをドラッグ＆ドロップ'}
+            </div>
           </div>
           <div className="inline-group">
             <input

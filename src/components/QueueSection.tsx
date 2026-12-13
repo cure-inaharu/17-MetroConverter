@@ -25,14 +25,19 @@ export function QueueSection({
   return (
     <section className="box queue-box">
       <div className="box-header">
-        <h2>4. タスクキュー</h2>
+        <h2 className="section-heading">
+          <span className="step-orb step-orb--lime" aria-hidden="true">
+            4
+          </span>
+          <span>タスクキュー</span>
+        </h2>
         <span className="count-badge">{tasks.length} 件</span>
       </div>
 
       <div className="action-bar">
         <button
           type="button"
-          className="btn btn-primary"
+          className="btn btn-lime"
           disabled={running || !hasQueued}
           onClick={onStartQueue}
         >

@@ -1,19 +1,36 @@
 import type { MediaToolStatus } from '../types/media'
+import { HeroBannerArtwork, LogoCloudMark } from './MetroArtwork'
 
-interface HeaderBarProps {
+export function HeaderBar() {
+  return (
+    <header className="app-header">
+      <div className="header-hero-banner">
+        <HeroBannerArtwork />
+        <div className="header-hero-content">
+          <div className="hero-headline">
+            <LogoCloudMark />
+            <h1 className="hero-title">17-MetroConverter</h1>
+          </div>
+        </div>
+      </div>
+    </header>
+  )
+}
+
+interface FooterToolStatusProps {
   toolStatus: MediaToolStatus | null
   toolCheckError: boolean
   ytDlpUpdating: boolean
   onUpdateYtDlp: () => void
 }
 
-export function HeaderBar({
+export function FooterToolStatus({
   toolStatus,
   toolCheckError,
   ytDlpUpdating,
   onUpdateYtDlp
-}: HeaderBarProps) {
-  let badgeText = 'メディアツールを確認中…'
+}: FooterToolStatusProps) {
+  let badgeText = 'ツール確認中…'
   let badgeState: 'pending' | 'ready' | 'warning' = 'pending'
   let badgeTitle = ''
 
@@ -53,25 +70,25 @@ export function HeaderBar({
       : '更新確認'
 
   return (
-    <header className="app-header">
-      <div className="app-title-group">
-        <h1 className="app-title">17-MetroConverter</h1>
-      </div>
-      <div className="header-tools">
-        <span className={`tool-badge tool-badge--${badgeState}`} title={badgeTitle} role="status">
-          {badgeText}
-        </span>
-        {showUpdateButton && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={ytDlpUpdating}
-            onClick={onUpdateYtDlp}
-          >
-            {updateLabel}
-          </button>
-        )}
-      </div>
-    </header>
+    <div className="footer-tools">
+      <span
+        className={`tool-badge tool-badge--${badgeState}`}
+        title={badgeTitle}
+        role="status"
+      >
+        <span className="tool-badge-orb" aria-hidden="true" />
+        <span className="tool-badge-text">{badgeText}</span>
+      </span>
+      {showUpdateButton && (
+        <button
+          type="button"
+          className="btn-footer-subtle"
+          disabled={ytDlpUpdating}
+          onClick={onUpdateYtDlp}
+        >
+          {updateLabel}
+        </button>
+      )}
+    </div>
   )
 }

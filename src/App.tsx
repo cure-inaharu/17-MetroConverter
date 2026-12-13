@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mediaApi } from './api/mediaApi'
-import { HeaderBar } from './components/HeaderBar'
+import { FooterToolStatus, HeaderBar } from './components/HeaderBar'
 import { MetadataSection } from './components/MetadataSection'
+import { PageBackdropArtwork } from './components/MetroArtwork'
 import { QueueSection } from './components/QueueSection'
 import { SettingsSection } from './components/SettingsSection'
 import { SourceSection } from './components/SourceSection'
@@ -19,7 +20,6 @@ import type {
   MediaSource,
   MediaToolStatus,
   MetadataIncludeField,
-  PresetKey,
   QueueTask,
   SampleRate,
   VideoCodec,
@@ -163,7 +163,6 @@ export function App() {
   const [settings, setSettings] = useState<ConversionSettings>(
     initial.current.settings ?? DEFAULT_SETTINGS
   )
-  const [preset, setPreset] = useState<PresetKey | ''>('balanced')
   const [outputName, setOutputName] = useState('metro_media_converted')
 
   const [metadata, setMetadata] = useState<MediaMetadata>(DEFAULT_METADATA)
@@ -492,68 +491,16 @@ export function App() {
     if (media && mode === 'video' && !media.video) return
     if (media && mode === 'audio' && !media.audio) return
     setSettings((prev) => ({ ...prev, mode }))
-    setPreset('')
   }
 
   const handleUpdateSettings = (patch: Partial<ConversionSettings>) => {
     setSettings((prev) => normalizeSettingsCompatibility({ ...prev, ...patch }))
-    setPreset('')
-  }
-
-  const handleSelectPreset = (selected: PresetKey) => {
-    setPreset(selected)
-    setSettings((prev) => {
-      let next: ConversionSettings
-      if (selected === 'best') {
-        next = {
-          ...prev,
-          resolution: 'source',
-          videoCodec: 'hevc',
-          container: 'mkv',
-          audioFormat: 'flac',
-          bitrate: '320',
-          sampleRate: 'source'
-        }
-      } else if (selected === 'small') {
-        next = {
-          ...prev,
-          resolution: '720',
-          videoCodec: 'h264',
-          container: 'mp4',
-          audioFormat: 'mp3',
-          bitrate: '128',
-          sampleRate: '22050'
-        }
-      } else if (selected === 'archive') {
-        next = {
-          ...prev,
-          mode: media && !media.audio && media.video ? 'video' : 'audio',
-          audioFormat: 'flac',
-          bitrate: 'source',
-          sampleRate: 'source',
-          channels: 'source'
-        }
-      } else {
-        next = {
-          ...prev,
-          resolution: '1080',
-          videoCodec: 'h264',
-          container: 'mp4',
-          audioFormat: 'm4a',
-          bitrate: '320',
-          sampleRate: '44100'
-        }
-      }
-      return normalizeSettingsCompatibility(next)
-    })
-    setStatus('プリセットを適用しました。')
   }
 
   const handleResetSettings = () => {
     const mode: ConversionMode = media && !media.video && media.audio ? 'audio' : 'video'
     setSettings({ ...DEFAULT_SETTINGS, mode })
     setIncludeMetadata({ ...DEFAULT_INCLUDE_METADATA })
-    setPreset('balanced')
     setStatus('変換設定を初期値に戻しました。')
   }
 
@@ -694,12 +641,8 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <HeaderBar
-        toolStatus={toolStatus}
-        toolCheckError={toolCheckError}
-        ytDlpUpdating={ytDlpUpdating}
-        onUpdateYtDlp={() => void performYtDlpUpdate()}
-      />
+      <PageBackdropArtwork />
+      <HeaderBar />
 
       <main className="main-layout">
         <div className="left-column">
@@ -720,10 +663,8 @@ export function App() {
           <SettingsSection
             media={media}
             settings={settings}
-            preset={preset}
             outputName={outputName}
             canAddTask={canAddTask}
-            onSelectPreset={handleSelectPreset}
             onChangeMode={handleChangeMode}
             onUpdateSettings={handleUpdateSettings}
             onChangeOutputName={setOutputName}
@@ -759,15 +700,23 @@ export function App() {
       </main>
 
       <footer className="status-bar">
-        <span
-          className={statusIsError ? 'status-text status-text--error' : 'status-text'}
-          role="status"
-        >
-          {statusMessage}
-        </span>
-        <span className="status-hint">
-          権利のあるメディアのみ利用してください（プレイリストは先頭1件のみ取得）
-        </span>
+        <div className="status-bar-left">
+          <span
+            className={statusIsError ? 'status-text status-text--error' : 'status-text'}
+            role="status"
+          >
+            {statusMessage}
+          </span>
+          <span className="status-hint">
+            権利のあるメディアのみ利用してください（プレイリストは先頭1件のみ取得）
+          </span>
+        </div>
+        <FooterToolStatus
+          toolStatus={toolStatus}
+          toolCheckError={toolCheckError}
+          ytDlpUpdating={ytDlpUpdating}
+          onUpdateYtDlp={() => void performYtDlpUpdate()}
+        />
       </footer>
     </div>
   )

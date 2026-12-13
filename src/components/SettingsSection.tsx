@@ -6,7 +6,6 @@ import type {
   ConversionSettings,
   FrameRate,
   MediaInfo,
-  PresetKey,
   SampleRate,
   VideoCodec,
   VideoContainer,
@@ -16,10 +15,8 @@ import type {
 interface SettingsSectionProps {
   media: MediaInfo | null
   settings: ConversionSettings
-  preset: PresetKey | ''
   outputName: string
   canAddTask: boolean
-  onSelectPreset: (preset: PresetKey) => void
   onChangeMode: (mode: ConversionMode) => void
   onUpdateSettings: (patch: Partial<ConversionSettings>) => void
   onChangeOutputName: (name: string) => void
@@ -30,10 +27,8 @@ interface SettingsSectionProps {
 export function SettingsSection({
   media,
   settings,
-  preset,
   outputName,
   canAddTask,
-  onSelectPreset,
   onChangeMode,
   onUpdateSettings,
   onChangeOutputName,
@@ -48,23 +43,12 @@ export function SettingsSection({
   return (
     <section className="box">
       <div className="box-header">
-        <h2>2. 出力・変換設定</h2>
-        <div className="preset-inline">
-          <label htmlFor="presetSelect">プリセット:</label>
-          <select
-            id="presetSelect"
-            value={preset}
-            onChange={(e) => {
-              if (e.target.value) onSelectPreset(e.target.value as PresetKey)
-            }}
-          >
-            <option value="">カスタム</option>
-            <option value="balanced">バランス（標準）</option>
-            <option value="best">高品質</option>
-            <option value="small">省容量</option>
-            <option value="archive">アーカイブ（可逆音声）</option>
-          </select>
-        </div>
+        <h2 className="section-heading">
+          <span className="step-orb" aria-hidden="true">
+            2
+          </span>
+          <span>出力・変換設定</span>
+        </h2>
       </div>
 
       <div className="mode-tabs" role="tablist" aria-label="変換モード">
