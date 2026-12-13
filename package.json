@@ -16,9 +16,10 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "prepare:tools": "node scripts/prepare-tools.mjs",
-    "build:win": "pnpm run prepare:tools -- win && tauri build",
-    "build:mac": "pnpm run prepare:tools -- mac && tauri build --target universal-apple-darwin",
-    "build:linux": "pnpm run prepare:tools -- linux && tauri build"
+    "pack:tools": "node scripts/pack-embedded-tools.mjs",
+    "build:win": "pnpm run prepare:tools -- win && pnpm run pack:tools && tauri build --no-bundle --features embedded-tools",
+    "build:mac": "pnpm run prepare:tools -- mac && tauri build --target universal-apple-darwin --bundles app,dmg",
+    "build:linux": "pnpm run prepare:tools -- linux && tauri build --bundles appimage"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

@@ -3,6 +3,7 @@ dist
 out
 resources/bin/*
 !resources/bin/.gitkeep
+resources/embedded-tools.*
 src-tauri/target
 src-tauri/gen
 .DS_Store

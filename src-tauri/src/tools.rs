@@ -109,26 +109,181 @@ fn executable_name(stem: &str) -> String {
     }
 }
 
-fn tool_roots(app: &AppHandle) -> Vec<PathBuf> {
+#[cfg(feature = "embedded-tools")]
+mod embedded {
+    use std::fs::{self, File};
+    use std::io::{self, Read};
+    use std::path::{Component, Path, PathBuf};
+
+    use flate2::read::GzDecoder;
+    use tauri::{AppHandle, Manager};
+    use tokio::sync::OnceCell;
+
+    const PACK_GZ: &[u8] = include_bytes!("../../resources/embedded-tools.pack.gz");
+    const PACK_HASH: &str = include_str!("../../resources/embedded-tools.sha256");
+
+    static EXTRACTED_DIR: OnceCell<PathBuf> = OnceCell::const_new();
+
+    fn sanitize_relative_path(raw: &str) -> io::Result<PathBuf> {
+        let mut clean = PathBuf::new();
+        for comp in Path::new(raw).components() {
+            match comp {
+                Component::Normal(seg) => clean.push(seg),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid embedded tool path",
+                    ))
+                }
+            }
+        }
+        if clean.as_os_str().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "empty embedded tool path",
+            ));
+        }
+        Ok(clean)
+    }
+
+    fn read_exact_array<const N: usize>(reader: &mut impl Read) -> io::Result<[u8; N]> {
+        let mut buf = [0u8; N];
+        reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    fn extract_pack_blocking(base_root: PathBuf) -> io::Result<PathBuf> {
+        let hash_id = PACK_HASH.trim();
+        let folder_name = if hash_id.is_empty() { "default" } else { hash_id };
+        let bundled_parent = base_root.join("bundled-tools");
+        let target_dir = bundled_parent.join(folder_name);
+        let ready_marker = target_dir.join(".ready");
+
+        if ready_marker.is_file() {
+            return Ok(target_dir);
+        }
+
+        fs::create_dir_all(&bundled_parent)?;
+
+        // Clean up older bundle folders best-effort
+        if let Ok(entries) = fs::read_dir(&bundled_parent) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path != target_dir && path.is_dir() {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+
+        if target_dir.exists() {
+            let _ = fs::remove_dir_all(&target_dir);
+        }
+        fs::create_dir_all(&target_dir)?;
+
+        let mut decoder = GzDecoder::new(PACK_GZ);
+        let magic = read_exact_array::<8>(&mut decoder)?;
+        if &magic != b"MCTOOLS1" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid embedded tools header",
+            ));
+        }
+
+        let entry_count = u32::from_le_bytes(read_exact_array::<4>(&mut decoder)?);
+        for _ in 0..entry_count {
+            let path_len = u32::from_le_bytes(read_exact_array::<4>(&mut decoder)?) as usize;
+            if path_len == 0 || path_len > 1024 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid embedded path length",
+                ));
+            }
+            let mut path_bytes = vec![0u8; path_len];
+            decoder.read_exact(&mut path_bytes)?;
+            let rel_str = std::str::from_utf8(&path_bytes)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let rel_path = sanitize_relative_path(rel_str)?;
+            let file_len = u64::from_le_bytes(read_exact_array::<8>(&mut decoder)?);
+
+            let out_path = target_dir.join(&rel_path);
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            let mut out_file = File::create(&out_path)?;
+            let mut limited = (&mut decoder).take(file_len);
+            let copied = io::copy(&mut limited, &mut out_file)?;
+            if copied != file_len {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated embedded tool entry",
+                ));
+            }
+
+            #[cfg(unix)]
+            {
+                let is_license = rel_path
+                    .components()
+                    .next()
+                    .map(|c| c.as_os_str() == "licenses")
+                    .unwrap_or(false);
+                if !is_license {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+
+        fs::write(&ready_marker, hash_id.as_bytes())?;
+        Ok(target_dir)
+    }
+
+    pub async fn ensure_extracted(app: &AppHandle) -> Option<PathBuf> {
+        let base_root = app
+            .path()
+            .app_local_data_dir()
+            .or_else(|_| app.path().app_data_dir())
+            .unwrap_or_else(|_| std::env::temp_dir().join("17-metroconverter"));
+
+        EXTRACTED_DIR
+            .get_or_try_init(|| async move {
+                tokio::task::spawn_blocking(move || extract_pack_blocking(base_root))
+                    .await
+                    .map_err(|e| io::Error::other(e.to_string()))?
+            })
+            .await
+            .ok()
+            .cloned()
+    }
+}
+
+async fn tool_roots(app: &AppHandle) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(resource_dir) = app.path().resource_dir() {
         roots.push(resource_dir.join("tools"));
     }
-    let dev_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("resources")
-        .join("bin");
-    roots.push(dev_root);
+    #[cfg(feature = "embedded-tools")]
+    if let Some(embedded_dir) = embedded::ensure_extracted(app).await {
+        roots.push(embedded_dir);
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("resources")
+            .join("bin");
+        roots.push(dev_root);
+    }
     roots
 }
 
-pub fn tool_resource_candidates(app: &AppHandle, stem: &str) -> Vec<PathBuf> {
+pub async fn tool_resource_candidates(app: &AppHandle, stem: &str) -> Vec<PathBuf> {
     let platform = platform_name();
     let arch = arch_name();
     let exe = executable_name(stem);
     let mut candidates = Vec::new();
 
-    for root in tool_roots(app) {
+    for root in tool_roots(app).await {
         if stem == "yt-dlp" {
             candidates.push(root.join(platform).join(&exe));
         }
@@ -142,7 +297,7 @@ pub fn managed_yt_dlp_path(app: &AppHandle) -> Option<PathBuf> {
     Some(data_dir.join("tools").join(executable_name("yt-dlp")))
 }
 
-fn binary_candidates(app: &AppHandle, tool: ToolName) -> Vec<PathBuf> {
+async fn binary_candidates(app: &AppHandle, tool: ToolName) -> Vec<PathBuf> {
     let stem = tool.executable_stem();
     let exe = executable_name(stem);
     let mut candidates = Vec::new();
@@ -160,7 +315,7 @@ fn binary_candidates(app: &AppHandle, tool: ToolName) -> Vec<PathBuf> {
         }
     }
 
-    candidates.extend(tool_resource_candidates(app, stem));
+    candidates.extend(tool_resource_candidates(app, stem).await);
     candidates.push(PathBuf::from(stem));
     if cfg!(target_os = "windows") {
         candidates.push(PathBuf::from(&exe));
@@ -221,7 +376,7 @@ pub async fn resolve_binary(
         return Ok(cached);
     }
 
-    for candidate in binary_candidates(app, tool) {
+    for candidate in binary_candidates(app, tool).await {
         if read_version_line(&candidate, tool.version_args())
             .await
             .is_some()
@@ -246,7 +401,7 @@ pub async fn bundled_deno_path(app: &AppHandle) -> Option<PathBuf> {
             candidates.push(PathBuf::from(trimmed));
         }
     }
-    candidates.extend(tool_resource_candidates(app, "deno"));
+    candidates.extend(tool_resource_candidates(app, "deno").await);
     candidates.push(PathBuf::from(executable_name("deno")));
 
     for candidate in candidates {
@@ -537,7 +692,7 @@ pub async fn perform_yt_dlp_update(
         .ok_or_else(|| "現在の yt-dlp バージョンを確認できません。".to_string())?;
 
     let resolved_path = resolve_executable_on_path(&command);
-    for bundled in tool_resource_candidates(app, "yt-dlp") {
+    for bundled in tool_resource_candidates(app, "yt-dlp").await {
         let resolved_bundled = std::fs::canonicalize(&bundled).unwrap_or_else(|_| bundled.clone());
         if !paths_match(&resolved_path, &resolved_bundled) {
             continue;

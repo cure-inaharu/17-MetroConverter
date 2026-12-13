@@ -9,10 +9,15 @@ edition = "2021"
 name = "prism_downloader_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+embedded-tools = ["dep:flate2"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+flate2 = { version = "1.1", optional = true }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

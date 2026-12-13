@@ -32,7 +32,19 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            libfuse2
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -46,17 +58,8 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Set up Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'mac' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-
       - name: Set package version from release tag
+        id: meta
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
@@ -77,45 +80,64 @@ jobs:
             `version = "${version}"`
           );
           fs.writeFileSync('src-tauri/Cargo.toml', cargoToml);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           NODE
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'mac' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Build desktop app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
         run: pnpm run build:${{ matrix.platform }}
 
-      - name: Upload macOS packages
+      - name: Stage macOS single-app packages
         if: matrix.platform == 'mac'
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: |
-            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
-          if-no-files-found: error
-          retention-days: 1
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          VERSION="${{ steps.meta.outputs.version }}"
+          APP_PATH="src-tauri/target/universal-apple-darwin/release/bundle/macos/17-MetroConverter.app"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$APP_PATH" \
+            "dist-release/17-MetroConverter-${VERSION}-macos-universal.zip"
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg \
+            "dist-release/17-MetroConverter-${VERSION}-macos-universal.dmg"
 
-      - name: Upload Windows installers
+      - name: Stage Windows single-file portable executable
         if: matrix.platform == 'win'
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: |
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/msi/*.msi
-          if-no-files-found: error
-          retention-days: 1
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          VERSION="${{ steps.meta.outputs.version }}"
+          cp src-tauri/target/release/prism-downloader.exe \
+            "dist-release/17-MetroConverter-${VERSION}-windows-x64.exe"
 
-      - name: Upload Linux packages
+      - name: Stage Linux single-file AppImage
         if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          VERSION="${{ steps.meta.outputs.version }}"
+          cp src-tauri/target/release/bundle/appimage/*.AppImage \
+            "dist-release/17-MetroConverter-${VERSION}-linux-x64.AppImage"
+
+      - name: Upload platform release assets
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux
-          path: |
-            src-tauri/target/release/bundle/appimage/*.AppImage
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/rpm/*.rpm
+          name: release-${{ matrix.platform }}
+          path: dist-release/*
           if-no-files-found: error
           retention-days: 1
 
