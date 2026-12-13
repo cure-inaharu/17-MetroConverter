@@ -1,0 +1,10 @@
+node_modules
+dist
+out
+resources/bin/*
+!resources/bin/.gitkeep
+src-tauri/target
+src-tauri/gen
+.DS_Store
+.eslintcache
+*.log*
