@@ -5,7 +5,7 @@ mod tools;
 
 use std::path::PathBuf;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::convert::{run_conversion, TaskRegistry};
 use crate::models::{
@@ -171,6 +171,14 @@ fn reveal_in_folder(file_path: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
+        .setup(|app| {
+            if let Some(icon) = app.default_window_icon().cloned() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_icon(icon);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             select_media_file,
             select_output_directory,
