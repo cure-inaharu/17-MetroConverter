@@ -541,9 +541,13 @@ async fn download_url(
         _ => return Err("URL入力が正しくありません。".to_string()),
     };
 
-    let yt_dlp = resolve_binary(app, cache, ToolName::YtDlp).await?;
-    let ffmpeg = resolve_binary(app, cache, ToolName::Ffmpeg).await?;
-    let deno_path = bundled_deno_path(app).await;
+    let (yt_dlp_res, ffmpeg_res, deno_path) = tokio::join!(
+        resolve_binary(app, cache, ToolName::YtDlp),
+        resolve_binary(app, cache, ToolName::Ffmpeg),
+        bundled_deno_path(app, cache),
+    );
+    let yt_dlp = yt_dlp_res?;
+    let ffmpeg = ffmpeg_res?;
 
     let temp_dir = tempfile::Builder::new()
         .prefix("metroconverter-")

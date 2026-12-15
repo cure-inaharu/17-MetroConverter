@@ -1,14 +1,67 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::AppHandle;
+use tokio::sync::RwLock;
 use url::Url;
 
 use crate::models::{MediaInfo, MediaMetadata, MediaStreamSummary};
 use crate::tools::{bundled_deno_path, capture_process, resolve_binary, ToolCache, ToolName};
+
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(300);
+const PROBE_CACHE_MAX_ENTRIES: usize = 32;
+
+#[derive(Default)]
+pub struct ProbeCache {
+    entries: RwLock<HashMap<String, (Instant, MediaInfo)>>,
+}
+
+impl ProbeCache {
+    pub async fn get(&self, url: &str) -> Option<MediaInfo> {
+        let now = Instant::now();
+        let guard = self.entries.read().await;
+        guard.get(url).and_then(|(inserted_at, info)| {
+            if now.duration_since(*inserted_at) <= PROBE_CACHE_TTL {
+                Some(info.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    pub async fn insert(&self, url: String, info: MediaInfo) {
+        let now = Instant::now();
+        let mut guard = self.entries.write().await;
+        guard.retain(|_, (inserted_at, _)| now.duration_since(*inserted_at) <= PROBE_CACHE_TTL);
+        if guard.len() >= PROBE_CACHE_MAX_ENTRIES && !guard.contains_key(&url) {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (inserted_at, _))| *inserted_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(url, (now, info));
+    }
+}
+
+fn shared_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 #[derive(Deserialize)]
 struct FfprobeDisposition {
@@ -280,33 +333,309 @@ pub fn validated_media_url(raw: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
-pub async fn probe_media_url(
-    app: &AppHandle,
-    cache: &ToolCache,
-    raw_url: &str,
-) -> Result<MediaInfo, String> {
-    let url = validated_media_url(raw_url)?;
-    let yt_dlp = resolve_binary(app, cache, ToolName::YtDlp).await?;
-    let deno_path = bundled_deno_path(app).await;
+#[derive(Deserialize)]
+struct InnertubePlayabilityStatus {
+    status: Option<String>,
+}
 
-    let mut args = vec![
-        "--ignore-config".to_string(),
-        "--dump-single-json".to_string(),
-        "--skip-download".to_string(),
-        "--no-warnings".to_string(),
-    ];
-    if let Some(deno) = deno_path {
-        args.push("--js-runtimes".to_string());
-        args.push(format!("deno:{}", deno.to_string_lossy()));
+#[derive(Deserialize)]
+struct InnertubeThumbnails {
+    thumbnails: Option<Vec<Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubeVideoDetails {
+    video_id: Option<String>,
+    title: Option<String>,
+    length_seconds: Option<Value>,
+    author: Option<String>,
+    short_description: Option<String>,
+    thumbnail: Option<InnertubeThumbnails>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubeMicroformatRenderer {
+    publish_date: Option<String>,
+    upload_date: Option<String>,
+    owner_channel_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubeMicroformat {
+    player_microformat_renderer: Option<InnertubeMicroformatRenderer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubeFormat {
+    mime_type: Option<String>,
+    width: Option<Value>,
+    height: Option<Value>,
+    fps: Option<Value>,
+    bitrate: Option<Value>,
+    average_bitrate: Option<Value>,
+    content_length: Option<Value>,
+    audio_sample_rate: Option<Value>,
+    audio_channels: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubeStreamingData {
+    formats: Option<Vec<InnertubeFormat>>,
+    adaptive_formats: Option<Vec<InnertubeFormat>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InnertubePlayerResponse {
+    playability_status: Option<InnertubePlayabilityStatus>,
+    video_details: Option<InnertubeVideoDetails>,
+    microformat: Option<InnertubeMicroformat>,
+    streaming_data: Option<InnertubeStreamingData>,
+}
+
+fn is_valid_youtube_video_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_youtube_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtu.be"
+        || host == "www.youtu.be"
+}
+
+fn extract_youtube_video_id(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+
+    if host == "youtu.be" || host == "www.youtu.be" {
+        let candidate = parsed.path_segments()?.next()?;
+        return is_valid_youtube_video_id(candidate).then(|| candidate.to_string());
     }
-    args.push("--no-playlist".to_string());
-    args.push("--".to_string());
-    args.push(url);
 
-    let (stdout, _) = capture_process(&yt_dlp, &args, 32 * 1024 * 1024, Duration::from_secs(60)).await?;
-    let parsed: YtDlpResult = serde_json::from_str(&stdout)
-        .map_err(|_| "yt-dlpから動画・音声情報を読み取れませんでした。".to_string())?;
+    if host == "youtube.com" || host.ends_with(".youtube.com") {
+        let segments: Vec<&str> = parsed
+            .path_segments()
+            .map(|s| s.filter(|seg| !seg.is_empty()).collect())
+            .unwrap_or_default();
 
+        if segments.first().copied() == Some("watch") {
+            for (k, v) in parsed.query_pairs() {
+                if k == "v" && is_valid_youtube_video_id(&v) {
+                    return Some(v.into_owned());
+                }
+            }
+            return None;
+        }
+
+        if let Some(first) = segments.first().copied() {
+            if matches!(first, "shorts" | "live" | "embed" | "v") {
+                if let Some(candidate) = segments.get(1).copied() {
+                    if is_valid_youtube_video_id(candidate) {
+                        return Some(candidate.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn parse_mime_codecs(mime_type: &str) -> (Option<String>, Option<String>) {
+    let lower = mime_type.to_ascii_lowercase();
+    let is_video = lower.starts_with("video/");
+    let is_audio = lower.starts_with("audio/");
+    if !is_video && !is_audio {
+        return (None, None);
+    }
+
+    let codecs_raw = mime_type
+        .split(';')
+        .find_map(|part| {
+            let trimmed = part.trim();
+            let (k, v) = trimmed.split_once('=')?;
+            if k.trim().eq_ignore_ascii_case("codecs") {
+                Some(v.trim().trim_matches('"').trim_matches('\''))
+            } else {
+                None
+            }
+        })
+        .unwrap_or("");
+
+    let codecs: Vec<&str> = codecs_raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if is_audio {
+        let acodec = codecs
+            .first()
+            .map(|s| (*s).to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        return (None, Some(acodec));
+    }
+
+    let vcodec = codecs
+        .first()
+        .map(|s| (*s).to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let acodec = codecs.get(1).map(|s| (*s).to_string());
+    (Some(vcodec), acodec)
+}
+
+fn innertube_to_media_info(resp: InnertubePlayerResponse) -> Option<MediaInfo> {
+    let status = resp
+        .playability_status
+        .as_ref()
+        .and_then(|s| s.status.as_deref())?;
+    if !status.eq_ignore_ascii_case("OK") {
+        return None;
+    }
+
+    let details = resp.video_details?;
+    let streaming = resp.streaming_data?;
+
+    let mut all_formats: Vec<YtDlpFormat> = Vec::new();
+    let duration_seconds = parse_f64(details.length_seconds.as_ref());
+
+    for fmt in streaming
+        .formats
+        .into_iter()
+        .flatten()
+        .chain(streaming.adaptive_formats.into_iter().flatten())
+    {
+        let Some(mime) = fmt.mime_type.as_deref() else {
+            continue;
+        };
+        let (vcodec, acodec) = parse_mime_codecs(mime);
+        if vcodec.is_none() && acodec.is_none() {
+            continue;
+        }
+        let bps = parse_f64(fmt.average_bitrate.as_ref())
+            .or_else(|| parse_f64(fmt.bitrate.as_ref()));
+        let kbps = bps.map(|b| b / 1000.0);
+        let content_len = parse_u64(fmt.content_length.as_ref());
+        let approx_len = match (content_len, bps, duration_seconds) {
+            (Some(_), _, _) => None,
+            (None, Some(b), Some(dur)) if b > 0.0 && dur > 0.0 => {
+                Some(((b * dur) / 8.0).round() as u64)
+            }
+            _ => None,
+        };
+
+        let is_audio_only = vcodec.is_none() && acodec.is_some();
+        all_formats.push(YtDlpFormat {
+            vcodec,
+            acodec,
+            width: fmt.width,
+            height: fmt.height,
+            fps: fmt.fps,
+            asr: fmt.audio_sample_rate,
+            audio_channels: fmt.audio_channels,
+            abr: if is_audio_only {
+                kbps.and_then(serde_json::Number::from_f64).map(Value::Number)
+            } else {
+                None
+            },
+            tbr: kbps.and_then(serde_json::Number::from_f64).map(Value::Number),
+            filesize: content_len.map(|v| Value::Number(v.into())),
+            filesize_approx: approx_len.map(|v| Value::Number(v.into())),
+        });
+    }
+
+    if all_formats.is_empty() {
+        return None;
+    }
+
+    let microformat = resp
+        .microformat
+        .and_then(|m| m.player_microformat_renderer);
+    let upload_date = microformat
+        .as_ref()
+        .and_then(|m| m.upload_date.clone().or_else(|| m.publish_date.clone()));
+    let uploader = details
+        .author
+        .or_else(|| microformat.and_then(|m| m.owner_channel_name));
+
+    let thumbnails = details.thumbnail.and_then(|t| t.thumbnails);
+    let yt_result = YtDlpResult {
+        title: details.title,
+        id: details.video_id,
+        extractor: Some("youtube".to_string()),
+        extractor_key: Some("Youtube".to_string()),
+        duration: details.length_seconds,
+        uploader,
+        channel: None,
+        artist: None,
+        album: None,
+        upload_date,
+        description: details.short_description,
+        thumbnail: None,
+        thumbnails,
+        formats: Some(all_formats),
+    };
+
+    build_media_info_from_yt_dlp(yt_result).ok()
+}
+
+async fn probe_youtube_fast(video_id: &str) -> Option<MediaInfo> {
+    let client = shared_http_client()?;
+    let payload = json!({
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.71.26",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "hl": "ja",
+                "gl": "JP"
+            }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true
+    });
+
+    let response = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header(
+            "User-Agent",
+            "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        )
+        .header("X-YouTube-Client-Name", "28")
+        .header("X-YouTube-Client-Version", "1.71.26")
+        .json(&payload)
+        .send()
+        .await
+        .ok()?;
+
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let parsed: InnertubePlayerResponse = response.json().await.ok()?;
+    innertube_to_media_info(parsed)
+}
+
+fn build_media_info_from_yt_dlp(parsed: YtDlpResult) -> Result<MediaInfo, String> {
     let formats = parsed.formats.unwrap_or_default();
     let mut video_formats: Vec<YtDlpFormat> = formats
         .iter()
@@ -329,13 +658,17 @@ pub async fn probe_media_url(
     });
 
     audio_formats.sort_by(|left, right| {
-        let labr = parse_f64(left.abr.as_ref())
-            .or_else(|| parse_f64(left.tbr.as_ref()))
-            .unwrap_or(0.0);
-        let rabr = parse_f64(right.abr.as_ref())
-            .or_else(|| parse_f64(right.tbr.as_ref()))
-            .unwrap_or(0.0);
-        rabr.partial_cmp(&labr).unwrap_or(std::cmp::Ordering::Equal)
+        let left_audio_only = matches!(left.vcodec.as_deref(), None | Some("none"));
+        let right_audio_only = matches!(right.vcodec.as_deref(), None | Some("none"));
+        right_audio_only.cmp(&left_audio_only).then_with(|| {
+            let labr = parse_f64(left.abr.as_ref())
+                .or_else(|| parse_f64(left.tbr.as_ref()))
+                .unwrap_or(0.0);
+            let rabr = parse_f64(right.abr.as_ref())
+                .or_else(|| parse_f64(right.tbr.as_ref()))
+                .unwrap_or(0.0);
+            rabr.partial_cmp(&labr).unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
 
     let best_video = video_formats.first();
@@ -435,4 +768,243 @@ pub async fn probe_media_url(
         has_artwork,
         artwork_stream_index: None,
     })
+}
+
+async fn run_yt_dlp_probe(
+    yt_dlp: &PathBuf,
+    deno_path: Option<&PathBuf>,
+    url: &str,
+    skip_youtube_js: bool,
+) -> Result<MediaInfo, String> {
+    let mut args = vec![
+        "--ignore-config".to_string(),
+        "--dump-single-json".to_string(),
+        "--skip-download".to_string(),
+        "--no-check-formats".to_string(),
+        "--no-warnings".to_string(),
+    ];
+    if skip_youtube_js {
+        args.push("--extractor-args".to_string());
+        args.push("youtube:player_skip=js".to_string());
+    } else if let Some(deno) = deno_path {
+        args.push("--js-runtimes".to_string());
+        args.push(format!("deno:{}", deno.to_string_lossy()));
+    }
+    args.push("--no-playlist".to_string());
+    args.push("--".to_string());
+    args.push(url.to_string());
+
+    let (stdout, _) = capture_process(yt_dlp, &args, 32 * 1024 * 1024, Duration::from_secs(60)).await?;
+    let parsed: YtDlpResult = serde_json::from_str(&stdout)
+        .map_err(|_| "yt-dlpから動画・音声情報を読み取れませんでした。".to_string())?;
+    build_media_info_from_yt_dlp(parsed)
+}
+
+pub async fn probe_media_url(
+    app: &AppHandle,
+    cache: &ToolCache,
+    probe_cache: &ProbeCache,
+    raw_url: &str,
+) -> Result<MediaInfo, String> {
+    let url = validated_media_url(raw_url)?;
+
+    if let Some(cached) = probe_cache.get(&url).await {
+        return Ok(cached);
+    }
+
+    if let Some(video_id) = extract_youtube_video_id(&url) {
+        if let Some(info) = probe_youtube_fast(&video_id).await {
+            probe_cache.insert(url, info.clone()).await;
+            return Ok(info);
+        }
+    }
+
+    let (yt_dlp_res, deno_path) = tokio::join!(
+        resolve_binary(app, cache, ToolName::YtDlp),
+        bundled_deno_path(app, cache),
+    );
+    let yt_dlp = yt_dlp_res?;
+
+    let info = if is_youtube_url(&url) {
+        match run_yt_dlp_probe(&yt_dlp, None, &url, true).await {
+            Ok(info) => info,
+            Err(_) => run_yt_dlp_probe(&yt_dlp, deno_path.as_ref(), &url, false).await?,
+        }
+    } else {
+        run_yt_dlp_probe(&yt_dlp, deno_path.as_ref(), &url, false).await?
+    };
+
+    probe_cache.insert(url, info.clone()).await;
+    Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_youtube_video_ids() {
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL12345")
+                .as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?t=42").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/shorts/dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://music.youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/playlist?list=PL12345"),
+            None
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://soundcloud.com/artist/track"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_mime_codecs_accurately() {
+        assert_eq!(
+            parse_mime_codecs(r#"video/mp4; codecs="avc1.640028""#),
+            (Some("avc1.640028".to_string()), None)
+        );
+        assert_eq!(
+            parse_mime_codecs(r#"video/mp4; codecs="avc1.42001E, mp4a.40.2""#),
+            (
+                Some("avc1.42001E".to_string()),
+                Some("mp4a.40.2".to_string())
+            )
+        );
+        assert_eq!(
+            parse_mime_codecs(r#"audio/webm; codecs="opus""#),
+            (None, Some("opus".to_string()))
+        );
+    }
+
+    #[test]
+    fn converts_innertube_response_to_media_info() {
+        let sample = json!({
+            "playabilityStatus": { "status": "OK" },
+            "videoDetails": {
+                "videoId": "dQw4w9WgXcQ",
+                "title": "Sample Video",
+                "lengthSeconds": "213",
+                "author": "Sample Channel",
+                "shortDescription": "Demo description",
+                "thumbnail": {
+                    "thumbnails": [{ "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" }]
+                }
+            },
+            "microformat": {
+                "playerMicroformatRenderer": {
+                    "publishDate": "2024-05-12"
+                }
+            },
+            "streamingData": {
+                "formats": [
+                    {
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "width": 640,
+                        "height": 360,
+                        "fps": 30,
+                        "bitrate": 500000,
+                        "contentLength": "10000000"
+                    }
+                ],
+                "adaptiveFormats": [
+                    {
+                        "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 60,
+                        "bitrate": 4500000,
+                        "contentLength": "80000000"
+                    },
+                    {
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "bitrate": 160000,
+                        "audioSampleRate": "48000",
+                        "audioChannels": 2,
+                        "contentLength": "4000000"
+                    }
+                ]
+            }
+        });
+
+        let parsed: InnertubePlayerResponse = serde_json::from_value(sample).unwrap();
+        let info = innertube_to_media_info(parsed).expect("expected MediaInfo");
+        assert_eq!(info.file_name, "Sample Video");
+        assert_eq!(info.format_name, "YOUTUBE");
+        assert_eq!(info.duration_seconds, Some(213.0));
+        assert_eq!(info.file_size, 84_000_000);
+        assert_eq!(info.tags.artist, "Sample Channel");
+        assert_eq!(info.tags.year, "2024");
+        assert_eq!(info.tags.comment, "Demo description");
+        assert!(info.has_artwork);
+
+        let video = info.video.expect("video summary");
+        assert_eq!(video.codec, "avc1.640028");
+        assert_eq!(video.width, Some(1920));
+        assert_eq!(video.height, Some(1080));
+        assert_eq!(video.frame_rate, Some(60.0));
+
+        let audio = info.audio.expect("audio summary");
+        assert_eq!(audio.codec, "opus");
+        assert_eq!(audio.sample_rate, Some(48000));
+        assert_eq!(audio.channels, Some(2));
+    }
+
+    #[test]
+    fn rejects_unplayable_innertube_response() {
+        let sample = json!({
+            "playabilityStatus": { "status": "LOGIN_REQUIRED" }
+        });
+        let parsed: InnertubePlayerResponse = serde_json::from_value(sample).unwrap();
+        assert!(innertube_to_media_info(parsed).is_none());
+    }
+
+    #[tokio::test]
+    async fn caches_probed_media_info() {
+        let cache = ProbeCache::default();
+        let sample = MediaInfo {
+            file_path: None,
+            file_name: "Cached".to_string(),
+            file_size: 1234,
+            duration_seconds: Some(10.0),
+            format_name: "YOUTUBE".to_string(),
+            tags: MediaMetadata {
+                title: "Cached".to_string(),
+                artist: String::new(),
+                album: String::new(),
+                year: String::new(),
+                comment: String::new(),
+                track: String::new(),
+            },
+            video: None,
+            audio: None,
+            has_artwork: false,
+            artwork_stream_index: None,
+        };
+        cache
+            .insert("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string(), sample)
+            .await;
+        let hit = cache
+            .get("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            .await
+            .expect("cache hit");
+        assert_eq!(hit.file_name, "Cached");
+    }
 }

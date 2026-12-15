@@ -11,12 +11,13 @@ use crate::convert::{run_conversion, TaskRegistry};
 use crate::models::{
     ConversionOutcome, ConversionRequest, MediaInfo, MediaToolStatus, YtDlpUpdateResult,
 };
-use crate::probe::{probe_media_file, probe_media_url as probe_url};
+use crate::probe::{probe_media_file, probe_media_url as probe_url, ProbeCache};
 use crate::tools::{get_media_tool_status, perform_yt_dlp_update, ToolCache};
 
 #[derive(Default)]
 pub struct AppState {
     pub tool_cache: ToolCache,
+    pub probe_cache: ProbeCache,
     pub tasks: TaskRegistry,
 }
 
@@ -89,7 +90,7 @@ async fn probe_media_url(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<MediaInfo, String> {
-    probe_url(&app, &state.tool_cache, &url).await
+    probe_url(&app, &state.tool_cache, &state.probe_cache, &url).await
 }
 
 #[tauri::command]

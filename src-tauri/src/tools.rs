@@ -60,6 +60,7 @@ impl ToolName {
 #[derive(Default)]
 pub struct ToolCache {
     binaries: RwLock<HashMap<ToolName, PathBuf>>,
+    deno: RwLock<Option<Option<PathBuf>>>,
 }
 
 impl ToolCache {
@@ -73,6 +74,14 @@ impl ToolCache {
 
     pub async fn remove(&self, tool: ToolName) {
         self.binaries.write().await.remove(&tool);
+    }
+
+    pub async fn get_deno(&self) -> Option<Option<PathBuf>> {
+        self.deno.read().await.clone()
+    }
+
+    pub async fn set_deno(&self, path: Option<PathBuf>) {
+        *self.deno.write().await = Some(path);
     }
 }
 
@@ -369,6 +378,16 @@ pub async fn read_version_line(command: &Path, args: &[&str]) -> Option<String> 
         .flatten()
 }
 
+async fn candidate_might_exist(candidate: &Path) -> bool {
+    if candidate.components().count() <= 1 {
+        return true;
+    }
+    tokio::fs::metadata(candidate)
+        .await
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
 pub async fn resolve_binary(
     app: &AppHandle,
     cache: &ToolCache,
@@ -379,6 +398,9 @@ pub async fn resolve_binary(
     }
 
     for candidate in binary_candidates(app, tool).await {
+        if !candidate_might_exist(&candidate).await {
+            continue;
+        }
         if read_version_line(&candidate, tool.version_args())
             .await
             .is_some()
@@ -395,7 +417,11 @@ pub async fn resolve_binary(
     ))
 }
 
-pub async fn bundled_deno_path(app: &AppHandle) -> Option<PathBuf> {
+pub async fn bundled_deno_path(app: &AppHandle, cache: &ToolCache) -> Option<PathBuf> {
+    if let Some(cached) = cache.get_deno().await {
+        return cached;
+    }
+
     let mut candidates = Vec::new();
     if let Ok(configured) = env::var("METROCONVERTER_DENO_PATH") {
         let trimmed = configured.trim();
@@ -405,12 +431,21 @@ pub async fn bundled_deno_path(app: &AppHandle) -> Option<PathBuf> {
     }
     candidates.extend(tool_resource_candidates(app, "deno").await);
     candidates.push(PathBuf::from(executable_name("deno")));
+    if cfg!(target_os = "macos") {
+        candidates.push(PathBuf::from("/opt/homebrew/bin/deno"));
+        candidates.push(PathBuf::from("/usr/local/bin/deno"));
+    }
 
     for candidate in candidates {
+        if !candidate_might_exist(&candidate).await {
+            continue;
+        }
         if read_version_line(&candidate, &["--version"]).await.is_some() {
+            cache.set_deno(Some(candidate.clone())).await;
             return Some(candidate);
         }
     }
+    cache.set_deno(None).await;
     None
 }
 
@@ -688,10 +723,11 @@ async fn get_yt_dlp_update_info(installed: &ToolInfo) -> YtDlpUpdateInfo {
 }
 
 pub async fn get_media_tool_status(app: &AppHandle, cache: &ToolCache) -> MediaToolStatus {
-    let (ffmpeg, ffprobe, yt_dlp) = tokio::join!(
+    let (ffmpeg, ffprobe, yt_dlp, _deno) = tokio::join!(
         get_tool_info(app, cache, ToolName::Ffmpeg),
         get_tool_info(app, cache, ToolName::Ffprobe),
         get_tool_info(app, cache, ToolName::YtDlp),
+        bundled_deno_path(app, cache),
     );
     let yt_dlp_update = get_yt_dlp_update_info(&yt_dlp).await;
     MediaToolStatus {
