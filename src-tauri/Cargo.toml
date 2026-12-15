@@ -1,6 +1,6 @@
 [package]
 name = "metroconverter"
-version = "0.2.0"
+version = "0.2.1"
 description = "17-MetroConverter — Tauri desktop media downloader and converter"
 authors = ["cure-inaharu"]
 edition = "2021"

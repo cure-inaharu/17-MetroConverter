@@ -74,6 +74,7 @@ interface StoredState {
   settings: ConversionSettings
   outputDirectory: string
   includeMetadata: IncludeMetadataMap
+  openFolderOnComplete: boolean
 }
 
 function loadStoredState(): Partial<StoredState> {
@@ -135,7 +136,11 @@ function loadStoredState(): Partial<StoredState> {
       settings,
       outputDirectory:
         typeof parsed.outputDirectory === 'string' ? parsed.outputDirectory : '',
-      includeMetadata
+      includeMetadata,
+      openFolderOnComplete:
+        typeof parsed.openFolderOnComplete === 'boolean'
+          ? parsed.openFolderOnComplete
+          : true
     }
   } catch {
     try {
@@ -160,6 +165,11 @@ export function App() {
   const [outputDirectory, setOutputDirectory] = useState(
     initial.current.outputDirectory ?? ''
   )
+  const [openFolderOnComplete, setOpenFolderOnComplete] = useState(
+    initial.current.openFolderOnComplete ?? true
+  )
+  const openFolderOnCompleteRef = useRef(openFolderOnComplete)
+  openFolderOnCompleteRef.current = openFolderOnComplete
   const [settings, setSettings] = useState<ConversionSettings>(
     initial.current.settings ?? DEFAULT_SETTINGS
   )
@@ -195,13 +205,14 @@ export function App() {
       const payload = {
         ...settings,
         outputDirectory,
-        includeMetadata
+        includeMetadata,
+        openFolderOnComplete
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
     } catch {
       // Ignore storage quota errors
     }
-  }, [settings, outputDirectory, includeMetadata])
+  }, [settings, outputDirectory, includeMetadata, openFolderOnComplete])
 
   const applyToolStatusMessage = useCallback(
     (status: MediaToolStatus) => {
@@ -552,6 +563,8 @@ export function App() {
     setRunning(true)
     setStatus('キューの処理を開始しました。')
 
+    const completedDirs = new Set<string>()
+
     try {
       while (true) {
         const nextTask = tasksRef.current.find((t) => t.status === 'queued')
@@ -584,6 +597,7 @@ export function App() {
             )
             setStatus(`変換をキャンセルしました: ${nextTask.sourceName}`)
           } else {
+            completedDirs.add(nextTask.request.outputDirectory)
             setTasks((prev) => prev.filter((t) => t.id !== nextTask.id))
             setStatus(`変換が完了しました: ${outcome.outputPath}`)
           }
@@ -595,6 +609,17 @@ export function App() {
             )
           )
           setStatus(`変換に失敗しました: ${msg}`, true)
+        }
+      }
+
+      if (openFolderOnCompleteRef.current && completedDirs.size > 0) {
+        for (const dir of completedDirs) {
+          if (!dir) continue
+          try {
+            await mediaApi.openPath(dir)
+          } catch (err) {
+            setStatus(errorMessage(err), true)
+          }
         }
       }
     } finally {
@@ -653,11 +678,13 @@ export function App() {
             loadingSource={loadingSource}
             draggingFile={draggingFile}
             outputDirectory={outputDirectory}
+            openFolderOnComplete={openFolderOnComplete}
             onUrlInputChange={handleUrlInputChange}
             onChooseFile={() => void handleChooseFile()}
             onLoadUrl={() => void handleLoadUrl()}
             onChooseOutputDirectory={() => void handleChooseOutputDirectory()}
             onOpenOutputDirectory={() => void handleOpenOutputDirectory()}
+            onToggleOpenFolderOnComplete={setOpenFolderOnComplete}
           />
 
           <SettingsSection

@@ -9,11 +9,13 @@ interface SourceSectionProps {
   loadingSource: boolean
   draggingFile: boolean
   outputDirectory: string
+  openFolderOnComplete: boolean
   onUrlInputChange: (value: string) => void
   onChooseFile: () => void
   onLoadUrl: () => void
   onChooseOutputDirectory: () => void
   onOpenOutputDirectory: () => void
+  onToggleOpenFolderOnComplete: (checked: boolean) => void
 }
 
 export function SourceSection({
@@ -23,11 +25,13 @@ export function SourceSection({
   loadingSource,
   draggingFile,
   outputDirectory,
+  openFolderOnComplete,
   onUrlInputChange,
   onChooseFile,
   onLoadUrl,
   onChooseOutputDirectory,
-  onOpenOutputDirectory
+  onOpenOutputDirectory,
+  onToggleOpenFolderOnComplete
 }: SourceSectionProps) {
   return (
     <section className={draggingFile ? 'box box--dragging' : 'box'}>
@@ -155,6 +159,16 @@ export function SourceSection({
           >
             開く
           </button>
+        </div>
+        <div className="checkbox-row checkbox-row--inline">
+          <label className="checkbox-item">
+            <input
+              type="checkbox"
+              checked={openFolderOnComplete}
+              onChange={(e) => onToggleOpenFolderOnComplete(e.target.checked)}
+            />
+            <span>完了時に保存先フォルダーを開く</span>
+          </label>
         </div>
       </div>
     </section>

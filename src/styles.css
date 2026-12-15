@@ -674,6 +674,11 @@ button:focus-visible {
   margin-bottom: 12px;
 }
 
+.checkbox-row--inline {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
 .checkbox-item {
   display: inline-flex;
   align-items: center;
